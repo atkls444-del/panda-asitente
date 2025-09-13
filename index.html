@@ -1,0 +1,1151 @@
+assistente_panda/
+│── main.py
+│── memoria.json
+│── requisitos.txt
+│
+└── animacoes/
+    ├── panda_idle.gif
+    ├── panda_feliz.gif
+    ├── panda_triste.gif
+    ├── panda_surpreso.gif
+    └── panda_raiva.gif
+tkinter
+Pillow
+openai
+google-cloud-texttospeech
+google-cloud-speech
+pyaudio
+{
+  "usuario": "Usuário",
+  "assistente": "L1",
+  "idioma": "pt-BR",
+  "estado": "idle"
+}
+import tkinter as tk
+from PIL import Image, ImageTk, ImageSequence
+import threading, time, json, os, queue, wave, pyaudio, openai
+from google.cloud import texttospeech
+from google.cloud import speech_v1p1beta1 as speech
+
+# ==========================
+# CONFIGURAÇÕES
+# ==========================
+openai.api_key = "SUA_CHAVE_OPENAI"
+os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = "seu_arquivo_google.json"
+
+ARQUIVO_MEMORIA = "memoria.json"
+PASTA_ANIMACOES = "animacoes/"
+
+# ==========================
+# MEMÓRIA
+# ==========================
+def carregar_memoria():
+    try:
+        with open(ARQUIVO_MEMORIA, "r") as f:
+            return json.load(f)
+    except:
+        return {"usuario": "Usuário", "assistente": "L1", "idioma": "pt-BR", "estado": "idle"}
+
+def salvar_memoria(memoria):
+    with open(ARQUIVO_MEMORIA, "w") as f:
+        json.dump(memoria, f, indent=4)
+
+memoria = carregar_memoria()
+nome_usuario = memoria["usuario"]
+nome_assistente = memoria["assistente"]
+idioma_usuario = memoria.get("idioma", "pt-BR")
+
+# ==========================
+# SÍNTESE DE VOZ
+# ==========================
+def sintetizar_voz(texto, idioma="pt-BR"):
+    client = texttospeech.TextToSpeechClient()
+    input_text = texttospeech.SynthesisInput(text=texto)
+    voice = texttospeech.VoiceSelectionParams(
+        language_code=idioma, ssml_gender=texttospeech.SsmlVoiceGender.NEUTRAL
+    )
+    audio_config = texttospeech.AudioConfig(audio_encoding=texttospeech.AudioEncoding.LINEAR16)
+    response = client.synthesize_speech(input=input_text, voice=voice, audio_config=audio_config)
+
+    filename = "fala.wav"
+    with open(filename, "wb") as out:
+        out.write(response.audio_content)
+    return filename
+
+def tocar_audio(filename):
+    chunk = 1024
+    wf = wave.open(filename, "rb")
+    p = pyaudio.PyAudio()
+    stream = p.open(format=p.get_format_from_width(wf.getsampwidth()),
+                    channels=wf.getnchannels(),
+                    rate=wf.getframerate(),
+                    output=True)
+    data = wf.readframes(chunk)
+    while data:
+        stream.write(data)
+        data = wf.readframes(chunk)
+    stream.stop_stream()
+    stream.close()
+    p.terminate()
+
+# ==========================
+# ANIMAÇÃO
+# ==========================
+def carregar_gif(caminho):
+    return [ImageTk.PhotoImage(img) for img in ImageSequence.Iterator(Image.open(caminho))]
+
+animacoes = {
+    "idle": carregar_gif(PASTA_ANIMACOES + "panda_idle.gif"),
+    "feliz": carregar_gif(PASTA_ANIMACOES + "panda_feliz.gif"),
+    "triste": carregar_gif(PASTA_ANIMACOES + "panda_triste.gif"),
+    "surpreso": carregar_gif(PASTA_ANIMACOES + "panda_surpreso.gif"),
+    "raiva": carregar_gif(PASTA_ANIMACOES + "panda_raiva.gif"),
+}
+
+estado_atual = "idle"
+
+def animar(frames):
+    def run():
+        for frame in frames:
+            avatar_label.configure(image=frame)
+            time.sleep(0.1)
+        avatar_label.configure(image=frames[0])
+    threading.Thread(target=run).start()
+
+# ==========================
+# INTERFACE
+# ==========================
+root = tk.Tk()
+root.title("🐼 Panda Robô – Assistente L1")
+root.geometry("400x600")
+root.configure(bg="#111111")
+
+avatar_label = tk.Label(root, bg="#111111")
+avatar_label.pack(pady=15)
+
+fala_var = tk.StringVar()
+fala_label = tk.Label(root, textvariable=fala_var, wraplength=360, bg="#111111", fg="#00ffcc",
+                     font=("Consolas", 14, "bold"))
+fala_label.pack(pady=10)
+
+entrada = tk.Entry(root, font=("Consolas", 12), bg="#222222", fg="#00ffcc", insertbackground="#00ffcc")
+entrada.pack(pady=10, fill=tk.X, padx=20)
+
+# Estado inicial
+avatar_label.configure(image=animacoes["idle"][0])
+
+# ==========================
+# PROCESSAMENTO GPT
+# ==========================
+def processar_pergunta(texto):
+    global estado_atual
+    fala_var.set("Pensando...")
+
+    mensagens = [
+        {"role": "system", "content": f"Você é {nome_assistente}, um panda robô fofinho que ajuda {nome_usuario}."},
+        {"role": "user", "content": texto}
+    ]
+
+    resposta = openai.ChatCompletion.create(
+        model="gpt-4",
+        messages=mensagens,
+        temperature=0.7,
+        max_tokens=200
+    )
+
+    texto_resposta = resposta['choices'][0]['message']['content'].strip()
+    fala_var.set(f"{nome_assistente}: {texto_resposta}")
+
+    # Sistema de emoções básico
+    if any(p in texto_resposta.lower() for p in ["feliz", "legal", "ótimo"]):
+        estado_atual = "feliz"
+    elif any(p in texto_resposta.lower() for p in ["triste", "ruim", "pena"]):
+        estado_atual = "triste"
+    elif any(p in texto_resposta.lower() for p in ["?", "como assim", "estranho"]):
+        estado_atual = "surpreso"
+    elif any(p in texto_resposta.lower() for p in ["raiva", "odio", "droga"]):
+        estado_atual = "raiva"
+    else:
+        estado_atual = "idle"
+
+    animar(animacoes[estado_atual])
+    arquivo = sintetizar_voz(texto_resposta, idioma_usuario)
+    tocar_audio(arquivo)
+
+def enviar_texto(event=None):
+    texto = entrada.get()
+    entrada.delete(0, tk.END)
+    threading.Thread(target=processar_pergunta, args=(texto,)).start()
+
+btn_enviar = tk.Button(root, text="Enviar", bg="#00ffcc", fg="#111111", font=("Consolas", 14), command=enviar_texto)
+btn_enviar.pack(pady=5)
+
+entrada.bind("<Return>", enviar_texto)
+
+fala_var.set(f"Olá {nome_usuario}, eu sou {nome_assistente}, seu panda robô fofinho 🤖🐼")
+
+root.mainloop()
+
+
+
+
+assistente_panda/
+│── main.py
+│── memoria.json
+│── requisitos.txt
+│
+└── animacoes/
+    ├── panda_idle.gif
+    ├── panda_feliz.gif
+    ├── panda_triste.gif
+    ├── panda_surpreso.gif
+    └── panda_raiva.gif
+
+
+
+
+assistente_panda/
+│── main.py          # Código Tkinter do assistente
+│── memoria.json     # Memória inicial
+│── requisitos.txt   # Dependências
+│
+└── animacoes/       # GIFs do mascote
+    ├── panda_idle.gif
+    ├── panda_feliz.gif
+    ├── panda_triste.gif
+    ├── panda_surpreso.gif
+    └── panda_raiva.gif
+
+meu_assistente/
+│── main.py                  # Código principal Tkinter
+│── memoria_l1.json          # Memória do assistente
+│── requisitos.txt           # Dependências do projeto
+│── animacoes/
+│     ├── panda_idle.gif
+│     ├── panda_feliz.gif
+│     ├── panda_triste.gif
+│     ├── panda_surpreso.gif
+│     └── panda_raiva.gif
+
+
+meu_panda_assistente/
+│── main.py                # Código principal do Tkinter
+│── memoria.json           # Memória simples do assistente
+│── animacoes/
+│   │── panda_idle.gif
+│   │── panda_feliz.gif
+│   │── panda_triste.gif
+│   │── panda_surpreso.gif
+│   │── panda_bravo.gif
+
+
+
+import tkinter as tk
+from PIL import Image, ImageTk, ImageSequence
+import threading
+import time
+import json
+import os
+
+# === Carregar memória do assistente ===
+ARQUIVO_MEMORIA = "memoria.json"
+
+def carregar_memoria():
+    try:
+        with open(ARQUIVO_MEMORIA, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except:
+        return {"usuario": "Usuário", "assistente": "L1", "estado": "idle"}
+
+def salvar_memoria(memoria):
+    with open(ARQUIVO_MEMORIA, "w", encoding="utf-8") as f:
+        json.dump(memoria, f, indent=4, ensure_ascii=False)
+
+memoria = carregar_memoria()
+nome_usuario = memoria["usuario"]
+nome_assistente = memoria["assistente"]
+
+# === Interface Tkinter ===
+root = tk.Tk()
+root.title(f"{nome_assistente} – Seu Mascote Panda Robô 🤖🐼")
+root.geometry("400x500")
+root.configure(bg="#111111")
+
+fala_var = tk.StringVar()
+fala_label = tk.Label(root, textvariable=fala_var, wraplength=360,
+                     bg="#111111", fg="#00ffcc", font=("Consolas", 14, "bold"))
+fala_label.pack(pady=10)
+
+# === Carregar animações do Panda ===
+animacoes = {
+    "idle": "animacoes/panda_idle.gif",
+    "feliz": "animacoes/panda_feliz.gif",
+    "triste": "animacoes/panda_triste.gif",
+    "surpreso": "animacoes/panda_surpreso.gif",
+    "bravo": "animacoes/panda_bravo.gif",
+}
+
+avatar_label = tk.Label(root, bg="#111111")
+avatar_label.pack(pady=20)
+
+# Função para animar GIF
+def animar_gif(path):
+    img = Image.open(path)
+    frames = [ImageTk.PhotoImage(f.copy().convert("RGBA")) for f in ImageSequence.Iterator(img)]
+
+    def run():
+        for frame in frames:
+            avatar_label.configure(image=frame)
+            root.update_idletasks()
+            time.sleep(0.12)  # Velocidade da animação
+        avatar_label.configure(image=frames[0])  # Volta pro frame inicial
+
+    threading.Thread(target=run).start()
+
+# Função para trocar estado do Panda
+def mudar_estado(estado, texto=""):
+    fala_var.set(f"{nome_assistente}: {texto}")
+    if estado in animacoes:
+        animar_gif(animacoes[estado])
+        memoria["estado"] = estado
+        salvar_memoria(memoria)
+
+# === Botões de teste ===
+btn_idle = tk.Button(root, text="Idle 💤", command=lambda: mudar_estado("idle", "Estou de boa..."))
+btn_idle.pack(pady=5)
+
+btn_feliz = tk.Button(root, text="Feliz 😃", command=lambda: mudar_estado("feliz", "Estou muito feliz!"))
+btn_feliz.pack(pady=5)
+
+btn_triste = tk.Button(root, text="Triste 😢", command=lambda: mudar_estado("triste", "Estou meio triste..."))
+btn_triste.pack(pady=5)
+
+btn_surpreso = tk.Button(root, text="Surpreso 😲", command=lambda: mudar_estado("surpreso", "Nossa! Que surpresa!"))
+btn_surpreso.pack(pady=5)
+
+btn_bravo = tk.Button(root, text="Bravo 😡", command=lambda: mudar_estado("bravo", "Ei! Não gostei disso!"))
+btn_bravo.pack(pady=5)
+
+fala_var.set(f"Olá {nome_usuario}, sou {nome_assistente}, seu mascote Panda Robô!")
+
+root.mainloop()
+
+
+meu_assistente_panda/
+│
+├── main.py                  # Código principal com Tkinter + OpenAI + Google STT/TTS
+├── memoria_l1.json          # Arquivo de memória (nome do usuário, idioma etc.)
+├── animacoes/               # Pasta com os GIFs do mascote
+│   ├── panda_idle.gif
+│   ├── panda_feliz.gif
+│   ├── panda_triste.gif
+│   ├── panda_surpreso.gif
+│   └── panda_bravo.gif
+
+meu_assistente_panda/
+│── main.py
+│── memoria.json
+│── requirements.txt
+│── animacoes/
+│   ├── panda_idle.gif
+│   ├── panda_falando.gif
+│   ├── panda_feliz.gif
+│   ├── panda_triste.gif
+│   ├── panda_surpreso.gif
+│   ├── panda_bravo.gif
+
+openai
+google-cloud-texttospeech
+google-cloud-speech
+pyaudio
+pillow
+tk
+
+
+meu_assistente_panda/
+│── main.py
+│── memoria.json
+│── requirements.txt
+│── animacoes/
+│   ├── panda_idle.gif
+│   ├── panda_falando.gif
+│   ├── panda_feliz.gif
+│   ├── panda_triste.gif
+│   ├── panda_surpreso.gif
+│   └── panda_bravo.gif
+
+
+import tkinter as tk
+from PIL import Image, ImageTk, ImageSequence
+import threading
+import openai
+import json
+import os
+
+# ================== CONFIGURAÇÕES ==================
+openai.api_key = "SUA_CHAVE_OPENAI"  # coloque sua chave aqui
+PASTA_ANIM = "animacoes/"
+MEMORIA = "memoria.json"
+
+# ================== MEMÓRIA ==================
+if not os.path.exists(MEMORIA):
+    with open(MEMORIA, "w") as f:
+        json.dump({"usuario": "Amigo"}, f)
+
+with open(MEMORIA, "r") as f:
+    memoria = json.load(f)
+
+# ================== APP TKINTER ==================
+class AssistentePanda:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Panda Robô Assistente 🐼🤖")
+        self.root.configure(bg="#1a1a1a")
+
+        # Label do Panda
+        self.label = tk.Label(root, bg="#1a1a1a")
+        self.label.pack(pady=20)
+
+        # Campo de entrada
+        self.texto_usuario = tk.Entry(root, font=("Arial", 14), width=40)
+        self.texto_usuario.pack(pady=10)
+
+        # Botão enviar
+        self.botao = tk.Button(root, text="Perguntar", command=self.enviar_pergunta)
+        self.botao.pack()
+
+        # Resposta
+        self.resposta_label = tk.Label(root, text="", wraplength=400, font=("Arial", 12), bg="#1a1a1a", fg="white")
+        self.resposta_label.pack(pady=10)
+
+        # Estado inicial
+        self.estado = "idle"
+        self.frames = []
+        self.carregar_animacao("panda_idle.gif")
+        self.animar(0)
+
+    # ================== ANIMAÇÃO ==================
+    def carregar_animacao(self, arquivo):
+        caminho = os.path.join(PASTA_ANIM, arquivo)
+        gif = Image.open(caminho)
+        self.frames = [ImageTk.PhotoImage(frame.copy().convert("RGBA")) for frame in ImageSequence.Iterator(gif)]
+
+    def animar(self, index):
+        if self.frames:
+            self.label.config(image=self.frames[index])
+            self.root.after(100, self.animar, (index + 1) % len(self.frames))
+
+    # ================== CHAT ==================
+    def enviar_pergunta(self):
+        pergunta = self.texto_usuario.get()
+        if not pergunta.strip():
+            return
+        self.texto_usuario.delete(0, tk.END)
+        self.alterar_estado("falando")
+        threading.Thread(target=self.processar_resposta, args=(pergunta,)).start()
+
+    def processar_resposta(self, pergunta):
+        try:
+            resposta = openai.ChatCompletion.create(
+                model="gpt-4o-mini",
+                messages=[{"role": "system", "content": "Você é um panda robô fofinho e amigável."},
+                          {"role": "user", "content": pergunta}]
+            )
+            texto = resposta["choices"][0]["message"]["content"]
+            self.mostrar_resposta(texto)
+            self.alterar_estado("feliz")
+        except Exception as e:
+            self.mostrar_resposta("Ops, houve um erro.")
+            self.alterar_estado("triste")
+
+    def mostrar_resposta(self, texto):
+        self.resposta_label.config(text=texto)
+
+    # ================== ESTADOS ==================
+    def alterar_estado(self, novo_estado):
+        self.estado = novo_estado
+        gifs = {
+            "idle": "panda_idle.gif",
+            "falando": "panda_falando.gif",
+            "feliz": "panda_feliz.gif",
+            "triste": "panda_triste.gif",
+            "surpreso": "panda_surpreso.gif",
+            "bravo": "panda_bravo.gif"
+        }
+        if novo_estado in gifs:
+            self.carregar_animacao(gifs[novo_estado])
+
+# ================== EXECUÇÃO ==================
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = AssistentePanda(root)
+    root.mainloop()
+
+
+openai
+pillow
+tk
+
+
+assistente_panda/
+│── main.py                # código principal
+│── memoria.json           # memória do usuário
+│
+├── assets/
+│   ├── panda_idle.gif     # panda parado (idle)
+│   ├── panda_falando.gif  # panda falando
+│   ├── panda_feliz.gif    # panda feliz
+│   ├── panda_bravo.gif    # panda bravo
+│
+├── requirements.txt       # dependências
+
+
+
+import tkinter as tk
+from PIL import Image, ImageTk, ImageSequence
+import threading
+import time
+import openai
+import json
+import os
+import wave
+import pyaudio
+
+# Google Cloud
+from google.cloud import texttospeech
+from google.cloud import speech_v1p1beta1 as speech
+
+# ==== CONFIG ====
+openai.api_key = "SUA_CHAVE_OPENAI"
+os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = "seu_arquivo_google_credentials.json"
+
+ARQUIVO_MEMORIA = "memoria.json"
+
+# ==== MEMÓRIA ====
+def carregar_memoria():
+    try:
+        with open(ARQUIVO_MEMORIA, "r") as f:
+            return json.load(f)
+    except:
+        return {"usuario": "Usuário", "assistente": "Panda", "idioma": "pt-BR"}
+
+def salvar_memoria(mem):
+    with open(ARQUIVO_MEMORIA, "w") as f:
+        json.dump(mem, f)
+
+memoria = carregar_memoria()
+nome_usuario = memoria["usuario"]
+nome_assistente = memoria["assistente"]
+idioma_usuario = memoria.get("idioma", "pt-BR")
+
+# ==== SÍNTESE DE VOZ ====
+def sintetizar_voz_google(texto, idioma="pt-BR"):
+    client = texttospeech.TextToSpeechClient()
+    input_text = texttospeech.SynthesisInput(text=texto)
+    voice = texttospeech.VoiceSelectionParams(
+        language_code=idioma, ssml_gender=texttospeech.SsmlVoiceGender.NEUTRAL
+    )
+    audio_config = texttospeech.AudioConfig(audio_encoding=texttospeech.AudioEncoding.LINEAR16)
+
+    response = client.synthesize_speech(input=input_text, voice=voice, audio_config=audio_config)
+
+    filename = "saida.wav"
+    with open(filename, "wb") as out:
+        out.write(response.audio_content)
+    return filename
+
+def tocar_audio(filename):
+    chunk = 1024
+    wf = wave.open(filename, "rb")
+    p = pyaudio.PyAudio()
+    stream = p.open(
+        format=p.get_format_from_width(wf.getsampwidth()),
+        channels=wf.getnchannels(),
+        rate=wf.getframerate(),
+        output=True,
+    )
+    data = wf.readframes(chunk)
+    while data:
+        stream.write(data)
+        data = wf.readframes(chunk)
+    stream.stop_stream()
+    stream.close()
+    p.terminate()
+
+# ==== INTERFACE ====
+root = tk.Tk()
+root.title(f"{nome_assistente} – Seu Assistente Virtual")
+root.geometry("400x600")
+root.configure(bg="#111111")
+
+fala_var = tk.StringVar()
+fala_label = tk.Label(
+    root, textvariable=fala_var, wraplength=360, bg="#111111", fg="#00ffcc", font=("Consolas", 14, "bold")
+)
+fala_label.pack(pady=10)
+
+entrada = tk.Entry(root, font=("Consolas", 12), bg="#222222", fg="#00ffcc", insertbackground="#00ffcc")
+entrada.pack(pady=10, fill=tk.X, padx=20)
+
+# ==== AVATAR ====
+avatar_label = tk.Label(root, bg="#111111")
+avatar_label.pack(pady=15)
+
+avatar_idle = [ImageTk.PhotoImage(img) for img in ImageSequence.Iterator(Image.open("assets/panda_idle.gif"))]
+avatar_falando = [ImageTk.PhotoImage(img) for img in ImageSequence.Iterator(Image.open("assets/panda_falando.gif"))]
+avatar_feliz = [ImageTk.PhotoImage(img) for img in ImageSequence.Iterator(Image.open("assets/panda_feliz.gif"))]
+avatar_bravo = [ImageTk.PhotoImage(img) for img in ImageSequence.Iterator(Image.open("assets/panda_bravo.gif"))]
+
+def animar(frames):
+    def run():
+        for frame in frames:
+            avatar_label.configure(image=frame)
+            time.sleep(0.1)
+        avatar_label.configure(image=avatar_idle[0])
+    threading.Thread(target=run).start()
+
+avatar_label.configure(image=avatar_idle[0])
+
+# ==== FALAR ====
+def falar(texto, emoji="🙂"):
+    fala_var.set(f"{nome_assistente} {emoji}: {texto}")
+    animar(avatar_falando)
+    arquivo_audio = sintetizar_voz_google(texto, idioma_usuario)
+    tocar_audio(arquivo_audio)
+
+# ==== ENVIAR ====
+def enviar_texto(event=None):
+    texto = entrada.get()
+    entrada.delete(0, tk.END)
+    threading.Thread(target=processar_pergunta, args=(texto,)).start()
+
+def processar_pergunta(texto):
+    fala_var.set("Pensando...")
+    mensagens = [
+        {"role": "system", "content": f"Você é {nome_assistente}, um panda robô fofinho que ajuda {nome_usuario}."},
+        {"role": "user", "content": texto},
+    ]
+    resposta = openai.ChatCompletion.create(
+        model="gpt-4", messages=mensagens, temperature=0.7, max_tokens=200
+    )
+    texto_resposta = resposta["choices"][0]["message"]["content"].strip()
+    falar(texto_resposta, "🐼")
+
+btn_enviar = tk.Button(root, text="Enviar", bg="#00ffcc", fg="#111111", font=("Consolas", 14), command=enviar_texto)
+btn_enviar.pack(pady=5)
+entrada.bind("<Return>", enviar_texto)
+
+fala_var.set(f"Olá {nome_usuario}, eu sou {nome_assistente}, seu panda robô assistente 🐼🚀")
+
+root.mainloop()
+
+
+openai
+google-cloud-texttospeech
+google-cloud-speech
+pyaudio
+pillow
+
+
+meu_assistente_panda/
+│── main.py
+│── memoria_l1.json
+│── assets/
+│   ├── panda_idle.gif
+│   ├── panda_falando.gif
+│   ├── panda_feliz.gif
+│   ├── panda_bravo.gif
+│── requirements.txt
+
+
+openai
+pillow
+pyaudio
+google-cloud-texttospeech
+google-cloud-speech
+
+
+meu_assistente_panda/
+│── main.py
+│── memoria_l1.json
+│── assets/
+│   ├── panda_idle.gif
+│   ├── panda_falando.gif
+│   ├── panda_feliz.gif
+│   ├── panda_bravo.gif
+│── requirements.txt
+
+
+openai
+pillow
+pyaudio
+google-cloud-texttospeech
+google-cloud-speech
+
+
+import tkinter as tk
+from PIL import Image, ImageTk, ImageSequence
+import threading
+import time
+import openai
+import json
+import os
+import pyaudio
+import wave
+import queue
+
+# Google Cloud
+from google.cloud import texttospeech
+from google.cloud import speech_v1p1beta1 as speech
+
+# Configurações
+openai.api_key = "SUA_CHAVE_OPENAI"
+os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = "seu_arquivo_google.json"
+
+# Memória
+ARQUIVO_MEMORIA = "memoria_l1.json"
+
+def carregar_memoria():
+    try:
+        with open(ARQUIVO_MEMORIA, 'r') as f:
+            return json.load(f)
+    except:
+        return {"usuario": "Usuário", "assistente": "L1", "idioma": "pt-BR"}
+
+memoria = carregar_memoria()
+nome_usuario = memoria["usuario"]
+nome_assistente = memoria["assistente"]
+idioma_usuario = memoria["idioma"]
+
+# ==== Áudio (TTS Google) ====
+def sintetizar_voz_google(texto, idioma='pt-BR'):
+    client = texttospeech.TextToSpeechClient()
+    input_text = texttospeech.SynthesisInput(text=texto)
+    voice = texttospeech.VoiceSelectionParams(
+        language_code=idioma,
+        ssml_gender=texttospeech.SsmlVoiceGender.NEUTRAL
+    )
+    audio_config = texttospeech.AudioConfig(
+        audio_encoding=texttospeech.AudioEncoding.LINEAR16
+    )
+    response = client.synthesize_speech(
+        input=input_text, voice=voice, audio_config=audio_config
+    )
+
+    filename = "saida.wav"
+    with open(filename, "wb") as out:
+        out.write(response.audio_content)
+    return filename
+
+def tocar_audio(filename):
+    chunk = 1024
+    wf = wave.open(filename, 'rb')
+    p = pyaudio.PyAudio()
+    stream = p.open(format=p.get_format_from_width(wf.getsampwidth()),
+                    channels=wf.getnchannels(),
+                    rate=wf.getframerate(),
+                    output=True)
+    data = wf.readframes(chunk)
+    while data:
+        stream.write(data)
+        data = wf.readframes(chunk)
+    stream.stop_stream()
+    stream.close()
+    p.terminate()
+
+# ==== Reconhecimento de voz (STT Google) ====
+class MicrofoneStream:
+    def __init__(self, rate, chunk):
+        self._rate = rate
+        self._chunk = chunk
+        self._buff = queue.Queue()
+        self.closed = True
+
+    def __enter__(self):
+        self._audio_interface = pyaudio.PyAudio()
+        self._audio_stream = self._audio_interface.open(
+            format=pyaudio.paInt16,
+            channels=1,
+            rate=self._rate,
+            input=True,
+            frames_per_buffer=self._chunk,
+            stream_callback=self._fill_buffer,
+        )
+        self.closed = False
+        return self
+
+    def __exit__(self, type, value, traceback):
+        self._audio_stream.stop_stream()
+        self._audio_stream.close()
+        self.closed = True
+        self._buff.put(None)
+        self._audio_interface.terminate()
+
+    def _fill_buffer(self, in_data, frame_count, time_info, status_flags):
+        self._buff.put(in_data)
+        return None, pyaudio.paContinue
+
+    def generator(self):
+        while not self.closed:
+            chunk = self._buff.get()
+            if chunk is None:
+                return
+            data = [chunk]
+            while True:
+                try:
+                    chunk = self._buff.get(block=False)
+                    if chunk is None:
+                        return
+                    data.append(chunk)
+                except queue.Empty:
+                    break
+            yield b"".join(data)
+
+def reconhecer_voz_streaming(idioma="pt-BR"):
+    client = speech.SpeechClient()
+    config = speech.RecognitionConfig(
+        encoding=speech.RecognitionConfig.AudioEncoding.LINEAR16,
+        sample_rate_hertz=16000,
+        language_code=idioma,
+        enable_automatic_punctuation=True,
+    )
+    streaming_config = speech.StreamingRecognitionConfig(config=config, interim_results=True)
+
+    with MicrofoneStream(16000, 1024) as stream:
+        audio_generator = stream.generator()
+        requests = (speech.StreamingRecognizeRequest(audio_content=content) for content in audio_generator)
+        responses = client.streaming_recognize(streaming_config, requests)
+
+        for response in responses:
+            if not response.results:
+                continue
+            result = response.results[0]
+            if not result.alternatives:
+                continue
+            if result.is_final:
+                return result.alternatives[0].transcript
+    return ""
+
+# ==== Interface ====
+root = tk.Tk()
+root.title("🐼 L1 – Assistente Panda")
+root.geometry("420x600")
+root.configure(bg="#111111")
+
+fala_var = tk.StringVar()
+fala_label = tk.Label(root, textvariable=fala_var, wraplength=380,
+                      bg="#111111", fg="#00ffcc", font=("Consolas", 14, "bold"))
+fala_label.pack(pady=15)
+
+avatar_label = tk.Label(root, bg="#111111")
+avatar_label.pack(pady=15)
+
+# Carregar GIFs
+def carregar_gif(path):
+    return [ImageTk.PhotoImage(img) for img in ImageSequence.Iterator(Image.open(path))]
+
+avatar_idle = carregar_gif("assets/panda_idle.gif")
+avatar_falando = carregar_gif("assets/panda_falando.gif")
+avatar_feliz = carregar_gif("assets/panda_feliz.gif")
+avatar_bravo = carregar_gif("assets/panda_bravo.gif")
+
+estado_atual = avatar_idle
+
+def animar_avatar(frames):
+    def run():
+        for frame in frames:
+            avatar_label.configure(image=frame)
+            time.sleep(0.1)
+        avatar_label.configure(image=estado_atual[0])
+    threading.Thread(target=run).start()
+
+def falar(texto):
+    global estado_atual
+    fala_var.set(f"{nome_assistente}: {texto}")
+    estado_atual = avatar_falando
+    animar_avatar(estado_atual)
+    arquivo_audio = sintetizar_voz_google(texto, idioma_usuario)
+    tocar_audio(arquivo_audio)
+    estado_atual = avatar_idle
+
+def processar_texto(texto):
+    fala_var.set("Pensando...")
+    mensagens = [
+        {"role": "system", "content": f"Você é {nome_assistente}, um assistente panda fofinho que ajuda {nome_usuario}."},
+        {"role": "user", "content": texto}
+    ]
+    resposta = openai.ChatCompletion.create(
+        model="gpt-4",
+        messages=mensagens,
+        temperature=0.7,
+        max_tokens=200
+    )
+    texto_resposta = resposta['choices'][0]['message']['content'].strip()
+    falar(texto_resposta)
+
+def enviar_texto(event=None):
+    texto = entrada.get()
+    entrada.delete(0, tk.END)
+    threading.Thread(target=processar_texto, args=(texto,)).start()
+
+def ativar_microfone():
+    fala_var.set("🎤 Ouvindo...")
+    texto = reconhecer_voz_streaming(idioma_usuario)
+    if texto:
+        entrada.delete(0, tk.END)
+        entrada.insert(0, texto)
+        threading.Thread(target=processar_texto, args=(texto,)).start()
+    else:
+        fala_var.set("Não entendi 😅")
+
+entrada = tk.Entry(root, font=("Consolas", 12), bg="#222222", fg="#00ffcc", insertbackground="#00ffcc")
+entrada.pack(pady=10, fill=tk.X, padx=20)
+entrada.bind("<Return>", enviar_texto)
+
+btn_falar = tk.Button(root, text="🎤 Falar", bg="#00ffcc", fg="#111111",
+                      font=("Consolas", 14), command=ativar_microfone)
+btn_falar.pack(pady=10)
+
+btn_enviar = tk.Button(root, text="Enviar", bg="#00ffcc", fg="#111111",
+                       font=("Consolas", 14), command=enviar_texto)
+btn_enviar.pack(pady=5)
+
+fala_var.set(f"Olá {nome_usuario}, eu sou {nome_assistente}, seu panda assistente! 🐼💚")
+
+root.mainloop()
+
+
+import tkinter as tk
+from PIL import Image, ImageTk, ImageSequence
+import threading
+import time
+import openai
+import json
+import os
+import pyaudio
+import wave
+import queue
+
+# Google Cloud
+from google.cloud import texttospeech
+from google.cloud import speech_v1p1beta1 as speech
+
+# Configurações
+openai.api_key = "SUA_CHAVE_OPENAI"
+os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = "seu_arquivo_google.json"
+
+# Memória
+ARQUIVO_MEMORIA = "memoria_l1.json"
+
+def carregar_memoria():
+    try:
+        with open(ARQUIVO_MEMORIA, 'r') as f:
+            return json.load(f)
+    except:
+        return {"usuario": "Usuário", "assistente": "L1", "idioma": "pt-BR"}
+
+memoria = carregar_memoria()
+nome_usuario = memoria["usuario"]
+nome_assistente = memoria["assistente"]
+idioma_usuario = memoria["idioma"]
+
+# ==== Áudio (TTS Google) ====
+def sintetizar_voz_google(texto, idioma='pt-BR'):
+    client = texttospeech.TextToSpeechClient()
+    input_text = texttospeech.SynthesisInput(text=texto)
+    voice = texttospeech.VoiceSelectionParams(
+        language_code=idioma,
+        ssml_gender=texttospeech.SsmlVoiceGender.NEUTRAL
+    )
+    audio_config = texttospeech.AudioConfig(
+        audio_encoding=texttospeech.AudioEncoding.LINEAR16
+    )
+    response = client.synthesize_speech(
+        input=input_text, voice=voice, audio_config=audio_config
+    )
+
+    filename = "saida.wav"
+    with open(filename, "wb") as out:
+        out.write(response.audio_content)
+    return filename
+
+def tocar_audio(filename):
+    chunk = 1024
+    wf = wave.open(filename, 'rb')
+    p = pyaudio.PyAudio()
+    stream = p.open(format=p.get_format_from_width(wf.getsampwidth()),
+                    channels=wf.getnchannels(),
+                    rate=wf.getframerate(),
+                    output=True)
+    data = wf.readframes(chunk)
+    while data:
+        stream.write(data)
+        data = wf.readframes(chunk)
+    stream.stop_stream()
+    stream.close()
+    p.terminate()
+
+# ==== Reconhecimento de voz (STT Google) ====
+class MicrofoneStream:
+    def __init__(self, rate, chunk):
+        self._rate = rate
+        self._chunk = chunk
+        self._buff = queue.Queue()
+        self.closed = True
+
+    def __enter__(self):
+        self._audio_interface = pyaudio.PyAudio()
+        self._audio_stream = self._audio_interface.open(
+            format=pyaudio.paInt16,
+            channels=1,
+            rate=self._rate,
+            input=True,
+            frames_per_buffer=self._chunk,
+            stream_callback=self._fill_buffer,
+        )
+        self.closed = False
+        return self
+
+    def __exit__(self, type, value, traceback):
+        self._audio_stream.stop_stream()
+        self._audio_stream.close()
+        self.closed = True
+        self._buff.put(None)
+        self._audio_interface.terminate()
+
+    def _fill_buffer(self, in_data, frame_count, time_info, status_flags):
+        self._buff.put(in_data)
+        return None, pyaudio.paContinue
+
+    def generator(self):
+        while not self.closed:
+            chunk = self._buff.get()
+            if chunk is None:
+                return
+            data = [chunk]
+            while True:
+                try:
+                    chunk = self._buff.get(block=False)
+                    if chunk is None:
+                        return
+                    data.append(chunk)
+                except queue.Empty:
+                    break
+            yield b"".join(data)
+
+def reconhecer_voz_streaming(idioma="pt-BR"):
+    client = speech.SpeechClient()
+    config = speech.RecognitionConfig(
+        encoding=speech.RecognitionConfig.AudioEncoding.LINEAR16,
+        sample_rate_hertz=16000,
+        language_code=idioma,
+        enable_automatic_punctuation=True,
+    )
+    streaming_config = speech.StreamingRecognitionConfig(config=config, interim_results=True)
+
+    with MicrofoneStream(16000, 1024) as stream:
+        audio_generator = stream.generator()
+        requests = (speech.StreamingRecognizeRequest(audio_content=content) for content in audio_generator)
+        responses = client.streaming_recognize(streaming_config, requests)
+
+        for response in responses:
+            if not response.results:
+                continue
+            result = response.results[0]
+            if not result.alternatives:
+                continue
+            if result.is_final:
+                return result.alternatives[0].transcript
+    return ""
+
+# ==== Interface ====
+root = tk.Tk()
+root.title("🐼 L1 – Assistente Panda")
+root.geometry("420x600")
+root.configure(bg="#111111")
+
+fala_var = tk.StringVar()
+fala_label = tk.Label(root, textvariable=fala_var, wraplength=380,
+                      bg="#111111", fg="#00ffcc", font=("Consolas", 14, "bold"))
+fala_label.pack(pady=15)
+
+avatar_label = tk.Label(root, bg="#111111")
+avatar_label.pack(pady=15)
+
+# Carregar GIFs
+def carregar_gif(path):
+    return [ImageTk.PhotoImage(img) for img in ImageSequence.Iterator(Image.open(path))]
+
+avatar_idle = carregar_gif("assets/panda_idle.gif")
+avatar_falando = carregar_gif("assets/panda_falando.gif")
+avatar_feliz = carregar_gif("assets/panda_feliz.gif")
+avatar_bravo = carregar_gif("assets/panda_bravo.gif")
+
+estado_atual = avatar_idle
+
+def animar_avatar(frames):
+    def run():
+        for frame in frames:
+            avatar_label.configure(image=frame)
+            time.sleep(0.1)
+        avatar_label.configure(image=estado_atual[0])
+    threading.Thread(target=run).start()
+
+def falar(texto):
+    global estado_atual
+    fala_var.set(f"{nome_assistente}: {texto}")
+    estado_atual = avatar_falando
+    animar_avatar(estado_atual)
+    arquivo_audio = sintetizar_voz_google(texto, idioma_usuario)
+    tocar_audio(arquivo_audio)
+    estado_atual = avatar_idle
+
+def processar_texto(texto):
+    fala_var.set("Pensando...")
+    mensagens = [
+        {"role": "system", "content": f"Você é {nome_assistente}, um assistente panda fofinho que ajuda {nome_usuario}."},
+        {"role": "user", "content": texto}
+    ]
+    resposta = openai.ChatCompletion.create(
+        model="gpt-4",
+        messages=mensagens,
+        temperature=0.7,
+        max_tokens=200
+    )
+    texto_resposta = resposta['choices'][0]['message']['content'].strip()
+    falar(texto_resposta)
+
+def enviar_texto(event=None):
+    texto = entrada.get()
+    entrada.delete(0, tk.END)
+    threading.Thread(target=processar_texto, args=(texto,)).start()
+
+def ativar_microfone():
+    fala_var.set("🎤 Ouvindo...")
+    texto = reconhecer_voz_streaming(idioma_usuario)
+    if texto:
+        entrada.delete(0, tk.END)
+        entrada.insert(0, texto)
+        threading.Thread(target=processar_texto, args=(texto,)).start()
+    else:
+        fala_var.set("Não entendi 😅")
+
+entrada = tk.Entry(root, font=("Consolas", 12), bg="#222222", fg="#00ffcc", insertbackground="#00ffcc")
+entrada.pack(pady=10, fill=tk.X, padx=20)
+entrada.bind("<Return>", enviar_texto)
+
+btn_falar = tk.Button(root, text="🎤 Falar", bg="#00ffcc", fg="#111111",
+                      font=("Consolas", 14), command=ativar_microfone)
+btn_falar.pack(pady=10)
+
+btn_enviar = tk.Button(root, text="Enviar", bg="#00ffcc", fg="#111111",
+                       font=("Consolas", 14), command=enviar_texto)
+btn_enviar.pack(pady=5)
+
+fala_var.set(f"Olá {nome_usuario}, eu sou {nome_assistente}, seu panda assistente! 🐼💚")
+
+root.mainloop()
+
+
+pip install -r requirements.txt
+python main.py
